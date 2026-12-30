@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PotatoAI" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+    <title>Potato Inspector — Conveyor Phase 1</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+
+        body {
+            background: #0f172a;
+            color: #fff;
+            height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .camera-box {
+            position: relative;
+            flex: 1;
+            width: 100%;
+            background: #000;
+            overflow: hidden;
+        }
+
+        video,
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .overload-banner {
+            position: absolute;
+            top: 12px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #dc2626;
+            color: #fff;
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-weight: 800;
+            font-size: 14px;
+            letter-spacing: 0.5px;
+            display: none;
+            z-index: 10;
+            box-shadow: 0 4px 12px rgba(220, 38, 38, 0.5);
+        }
+
+        .panel {
+            background: rgba(15, 23, 42, 0.96);
+            padding: 12px 14px calc(18px + env(safe-area-inset-bottom));
+            border-top: 1px solid #334155;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .stats {
+            display: flex;
+            justify-content: space-between;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .substats {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            color: #94a3b8;
+        }
+
+        .good {
+            color: #22c55e;
+        }
+
+        .bad {
+            color: #ef4444;
+        }
+
+        .warn {
+            color: #f59e0b;
+            font-weight: 700;
+        }
+
+        .buttons {
+            display: flex;
+            gap: 8px;
+        }
+
+        button {
+            flex: 1;
+            padding: 12px 8px;
+            border: none;
+            border-radius: 10px;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        #snapBtn {
+            background: #3b82f6;
+            color: #fff;
+        }
+
+        #liveBtn {
+            background: #334155;
+            color: #fff;
+        }
+
+        #liveBtn.active {
+            background: #16a34a;
+        }
+
+        #resetBtn {
+            background: #475569;
+            color: #fff;
+            flex: 0.65;
+        }
+
+        #installBtn {
+            display: none;
+            background: #8b5cf6;
+            color: #fff;
+            padding: 8px;
+            font-size: 13px;
+        }
+
+        .speed {
+            font-size: 11px;
+            color: #94a3b8;
+            text-align: center;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="camera-box">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div id="overloadBanner" class="overload-banner">⚠ BELT OVERLOAD (&gt;70%)</div>
+    </div>
+
+    <div class="panel">
+        <button id="installBtn">⬇ Install PotatoAI App</button>
+        <div class="stats">
+            <span>Count: <b id="total">0</b></span>
+            <span class="good">Good: <b id="good">0</b></span>
+            <span class="bad">Bad: <b id="bad">0</b></span>
+            <span>Defect: <b id="rate">0%</b></span>
+        </div>
+        <div class="substats">
+            <span>In Frame: <b id="frameCount">0</b></span>
+            <span>Belt Density: <b id="occupancy">0%</b></span>
+            <a href="/events" target="_blank" style="color:#60a5fa; text-decoration:none;">PLC Log ↗</a>
+        </div>
+        <div class="buttons">
+            <button id="snapBtn">Scan</button>
+            <button id="liveBtn">Live: OFF</button>
+            <button id="resetBtn">Reset</button>
+        </div>
+        <div class="speed" id="status">Camera starting...</div>
+    </div>
+
+    <script>
+        // Register Service Worker for Android & iOS PWA installability
+        if ("serviceWorker" in navigator) {
+            navigator.serviceWorker.register("/sw.js").catch(() => { });
+        }
+
+        // Android Chrome Install Prompt
+        let deferredPrompt = null;
+        const installBtn = document.getElementById("installBtn");
+        window.addEventListener("beforeinstallprompt", (e) => {
+            e.preventDefault();
+            deferredPrompt = e;
+            installBtn.style.display = "block";
+        });
+        installBtn.onclick = async () => {
+            if (!deferredPrompt) return;
+            deferredPrompt.prompt();
+            await deferredPrompt.userChoice;
+            deferredPrompt = null;
+            installBtn.style.display = "none";
+        };
+
+        const video = document.getElementById('video');
+        const overlay = document.getElementById('overlay');
+        const ctx = overlay.getContext('2d');
+        const statusEl = document.getElementById('status');
+        const snapBtn = document.getElementById('snapBtn');
+        const liveBtn = document.getElementById('liveBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const overloadBanner = document.getElementById('overloadBanner');
+
+        let isLive = false;
+        let isBusy = false;
+        let countLineY = 0.55;
+
+        async function startCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: false
+                });
+                video.srcObject = stream;
+                statusEl.textContent = "Ready — tap Scan or Live: ON";
+            } catch (err) {
+                statusEl.textContent = "Camera blocked: open via HTTPS URL";
+            }
+        }
+
+        async function sendFrame() {
+            if (isBusy || !video.videoWidth) return;
+            isBusy = true;
+
+            const t0 = performance.now();
+            const capture = document.createElement('canvas');
+            capture.width = 640;
+            capture.height = Math.round((video.videoHeight / video.videoWidth) * 640);
+            capture.getContext('2d').drawImage(video, 0, 0, capture.width, capture.height);
+
+            capture.toBlob(async (blob) => {
+                try {
+                    const form = new FormData();
+                    form.append("file", blob, "frame.jpg");
+
+                    const res = await fetch("/predict", { method: "POST", body: form });
+                    const data = await res.json();
+
+                    countLineY = data.count_line_y ?? 0.55;
+                    drawBoxes(data.detections, countLineY);
+
+                    document.getElementById('total').textContent = data.total;
+                    document.getElementById('good').textContent = data.good;
+                    document.getElementById('bad').textContent = data.bad;
+                    document.getElementById('rate').textContent = data.defect_rate + "%";
+                    document.getElementById('frameCount').textContent = data.frame_count;
+
+                    const occEl = document.getElementById('occupancy');
+                    occEl.textContent = data.occupancy_pct + "%";
+                    occEl.className = data.overload ? "warn" : "";
+                    overloadBanner.style.display = data.overload ? "block" : "none";
+
+                    const ms = Math.round(performance.now() - t0);
+                    statusEl.textContent = `Latency: ${ms} ms`;
+                } catch (e) {
+                    statusEl.textContent = "Reconnecting...";
+                } finally {
+                    isBusy = false;
+                    if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 120);
+                }
+            }, "image/jpeg", 0.60);
+        }
+
+        function drawBoxes(detections, lineYNorm) {
+            overlay.width = overlay.clientWidth;
+            overlay.height = overlay.clientHeight;
+            ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+            const lineY = lineYNorm * overlay.height;
+            ctx.save();
+            ctx.strokeStyle = "#facc15";
+            ctx.lineWidth = 2;
+            ctx.setLineDash([8, 6]);
+            ctx.beginPath();
+            ctx.moveTo(0, lineY);
+            ctx.lineTo(overlay.width, lineY);
+            ctx.stroke();
+            ctx.fillStyle = "#facc15";
+            ctx.font = "bold 11px sans-serif";
+            ctx.fillText("COUNT / EJECT LINE", 8, lineY - 6);
+            ctx.restore();
+
+            detections.forEach(d => {
+                const [nx, ny, nw, nh] = d.box;
+                const x = nx * overlay.width;
+                const y = ny * overlay.height;
+                const w = nw * overlay.width;
+                const h = nh * overlay.height;
+                const color = d.is_good ? "#22c55e" : "#ef4444";
+
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 3;
+                ctx.strokeRect(x, y, w, h);
+
+                const idTag = d.id !== null ? `#${d.id} ` : "";
+                const text = `${idTag}${d.label} ${Math.round(d.confidence * 100)}%`;
+                ctx.font = "bold 12px sans-serif";
+                const tw = ctx.measureText(text).width + 8;
+                ctx.fillStyle = color;
+                ctx.fillRect(x, Math.max(0, y - 20), tw, 20);
+                ctx.fillStyle = "#fff";
+                ctx.fillText(text, x + 4, Math.max(14, y - 5));
+            });
+        }
+
+        snapBtn.onclick = () => sendFrame();
+        liveBtn.onclick = () => {
+            isLive = !isLive;
+            liveBtn.textContent = isLive ? "Live: ON" : "Live: OFF";
+            liveBtn.classList.toggle("active", isLive);
+            if (isLive) sendFrame();
+        };
+        resetBtn.onclick = async () => {
+            await fetch("/reset", { method: "POST" });
+            document.getElementById('total').textContent = "0";
+            document.getElementById('good').textContent = "0";
+            document.getElementById('bad').textContent = "0";
+            document.getElementById('rate').textContent = "0%";
+            statusEl.textContent = "Counters & PLC log reset";
+        };
+
+        startCamera();
+    </script>
+</body>
+
+</html>

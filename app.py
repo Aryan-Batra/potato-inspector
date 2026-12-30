@@ -1,0 +1,207 @@
+import io
+import time
+from collections import Counter, deque
+from pathlib import Path
+from typing import Dict, List
+
+from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from PIL import Image
+from ultralytics import YOLO
+
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = BASE_DIR / "best.pt"
+HTML_PATH = BASE_DIR / "index.html"
+
+app = FastAPI(title="Industrial Potato Inspector - Phase 1")
+model = YOLO(str(MODEL_PATH))
+
+# 1. Per-class confidence thresholds (Balanced for dense clusters & mobile testing)
+CLASS_CONF_THRESHOLDS = {
+    "Potato": 0.45,
+    "Damaged potato": 0.50,
+    "Defected potato": 0.75,
+    "Diseased-fungal potato": 0.45,
+    "Sprouted potato": 0.45,
+}
+DEFAULT_CONF = 0.50
+
+# 2. Geometric Sanity Filters (Relative to frame dimensions)
+MIN_BOX_AREA_RATIO = 0.002   # Ignore tiny noise specks (< 0.2% of frame)
+MAX_BOX_AREA_RATIO = 0.25    # Ignore giant non-potato objects (> 25% of frame)
+MIN_ASPECT_RATIO = 0.35
+MAX_ASPECT_RATIO = 2.8
+
+# 3. Conveyor Virtual Line & Belt Configuration
+COUNT_LINE_Y = 0.55          # Normalized Y position (55% down the frame)
+BELT_WIDTH_MM = 800.0        # Used to compute mock PLC lane_x_mm
+OVERLOAD_THRESHOLD_PCT = 70.0
+
+# 4. In-Memory Tracking & PLC Event State
+track_history: Dict[int, List[tuple]] = {}   # track_id -> [(label, conf), ...]
+counted_ids = set()
+total_counted = 0
+good_counted = 0
+bad_counted = 0
+plc_events = deque(maxlen=200)               # Recent ejection triggers
+
+
+@app.get("/", response_class=HTMLResponse)
+async def serve_ui():
+    with open(HTML_PATH, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+@app.get("/manifest.json")
+async def serve_manifest():
+    return FileResponse(BASE_DIR / "manifest.json", media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+async def serve_sw():
+    return FileResponse(BASE_DIR / "sw.js", media_type="application/javascript")
+
+
+@app.get("/icon.svg")
+async def serve_icon():
+    return FileResponse(BASE_DIR / "icon.svg", media_type="image/svg+xml")
+
+
+@app.get("/events")
+async def get_plc_events():
+    """Mock PLC / Ejector JSON event stream endpoint."""
+    return {
+        "counted_total": total_counted,
+        "counted_good": good_counted,
+        "counted_bad": bad_counted,
+        "recent_events": list(plc_events)[:25],
+    }
+
+
+@app.post("/reset")
+async def reset_counters():
+    """Resets tracking state, batch counters, and PLC event log."""
+    global total_counted, good_counted, bad_counted
+    track_history.clear()
+    counted_ids.clear()
+    plc_events.clear()
+    total_counted = 0
+    good_counted = 0
+    bad_counted = 0
+    return {"status": "reset_ok"}
+
+
+@app.post("/predict")
+async def predict(file: UploadFile = File(...)):
+    global total_counted, good_counted, bad_counted
+
+    image_bytes = await file.read()
+    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    w, h = img.size
+    frame_area = w * h
+
+    # ByteTrack persistent object tracking (tuned for touching/overlapping clusters)
+    results = model.track(
+        img,
+        conf=min(CLASS_CONF_THRESHOLDS.values()),
+        iou=0.55,
+        imgsz=640,
+        agnostic_nms=False,
+        persist=True,
+        tracker="bytetrack.yaml",
+        verbose=False,
+    )
+
+    detections = []
+    occupied_area = 0.0
+    now_ms = int(time.time() * 1000)
+
+    for r in results:
+        if r.boxes is None or len(r.boxes) == 0:
+            continue
+
+        for box in r.boxes:
+            cls_id = int(box.cls[0])
+            label = model.names[cls_id]
+            conf = float(box.conf[0])
+
+            # Filter 1: Per-class confidence threshold
+            if conf < CLASS_CONF_THRESHOLDS.get(label, DEFAULT_CONF):
+                continue
+
+            x1, y1, x2, y2 = box.xyxy[0].tolist()
+            bw, bh = x2 - x1, y2 - y1
+            area = bw * bh
+
+            # Filter 2: Area sanity check
+            area_ratio = area / frame_area
+            if not (MIN_BOX_AREA_RATIO <= area_ratio <= MAX_BOX_AREA_RATIO):
+                continue
+
+            # Filter 3: Aspect ratio check
+            aspect = bw / max(bh, 1e-5)
+            if not (MIN_ASPECT_RATIO <= aspect <= MAX_ASPECT_RATIO):
+                continue
+
+            occupied_area += area
+            cx_norm = ((x1 + x2) / 2.0) / w
+            cy_norm = ((y1 + y2) / 2.0) / h
+
+            # Extract ByteTrack ID (if assigned)
+            track_id = int(box.id[0]) if box.id is not None else None
+            final_label = label
+
+            if track_id is not None:
+                history = track_history.setdefault(track_id, [])
+                history.append((label, conf))
+                # Keep last 15 frames for majority voting
+                if len(history) > 15:
+                    history.pop(0)
+
+                # Majority-vote label across frames
+                votes = Counter(item[0] for item in history)
+                final_label = votes.most_common(1)[0][0]
+
+                # Virtual line crossing check (count once per track_id)
+                if cy_norm >= COUNT_LINE_Y and track_id not in counted_ids:
+                    counted_ids.add(track_id)
+                    total_counted += 1
+                    is_good_final = (final_label == "Potato")
+                    if is_good_final:
+                        good_counted += 1
+                    else:
+                        bad_counted += 1
+                        max_conf = max(c for lbl, c in history if lbl == final_label)
+                        plc_events.appendleft({
+                            "track_id": track_id,
+                            "lane_x_mm": round(cx_norm * BELT_WIDTH_MM, 1),
+                            "class": final_label,
+                            "max_conf": round(max_conf, 2),
+                            "trigger_time_ms": now_ms,
+                        })
+
+            is_good = (final_label == "Potato")
+            detections.append({
+                "id": track_id,
+                "label": final_label,
+                "confidence": round(conf, 2),
+                "is_good": is_good,
+                "box": [x1 / w, y1 / h, bw / w, bh / h],
+            })
+
+    # Belt occupancy percentage (capped at 100%)
+    occupancy_pct = round(min(100.0, (occupied_area / frame_area) * 100.0), 1)
+    overload = occupancy_pct > OVERLOAD_THRESHOLD_PCT
+    defect_rate = round((bad_counted / total_counted) * 100.0, 1) if total_counted > 0 else 0.0
+
+    return {
+        "frame_count": len(detections),
+        "total": total_counted,
+        "good": good_counted,
+        "bad": bad_counted,
+        "defect_rate": defect_rate,
+        "occupancy_pct": occupancy_pct,
+        "overload": overload,
+        "count_line_y": COUNT_LINE_Y,
+        "detections": detections,
+    }
