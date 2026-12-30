@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from fastapi import FastAPI, File, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image
 from ultralytics import YOLO
 
@@ -20,8 +20,8 @@ model = YOLO(str(MODEL_PATH))
 CLASS_CONF_THRESHOLDS = {
     "Potato": 0.45,
     "Damaged potato": 0.50,
-    "Defected potato": 0.75,
-    "Diseased-fungal potato": 0.45,
+    "Defected potato": 0.50,
+    "Diseased-fungal potato": 0.55,
     "Sprouted potato": 0.45,
 }
 DEFAULT_CONF = 0.50
@@ -54,17 +54,43 @@ async def serve_ui():
 
 @app.get("/manifest.json")
 async def serve_manifest():
-    return FileResponse(BASE_DIR / "manifest.json", media_type="application/manifest+json")
+    manifest_path = BASE_DIR / "manifest.json"
+    if not manifest_path.exists():
+        return Response(status_code=204)
+    return FileResponse(manifest_path, media_type="application/manifest+json")
 
 
 @app.get("/sw.js")
 async def serve_sw():
-    return FileResponse(BASE_DIR / "sw.js", media_type="application/javascript")
+    sw_path = BASE_DIR / "sw.js"
+    if not sw_path.exists():
+        return Response(status_code=204)
+    return FileResponse(sw_path, media_type="application/javascript")
+
+
+@app.get("/icon.png")
+async def serve_icon():
+    icon_path = BASE_DIR / "icon.png"
+    if not icon_path.exists():
+        return Response(status_code=204)
+    return FileResponse(icon_path, media_type="image/png")
 
 
 @app.get("/icon.svg")
-async def serve_icon():
-    return FileResponse(BASE_DIR / "icon.svg", media_type="image/svg+xml")
+async def serve_icon_svg():
+    # Fallback so older cached PWA clients never trigger a 500 error
+    icon_path = BASE_DIR / "icon.svg"
+    if icon_path.exists():
+        return FileResponse(icon_path, media_type="image/svg+xml")
+    return Response(status_code=204)
+
+
+@app.get("/favicon.ico")
+async def serve_favicon():
+    icon_path = BASE_DIR / "icon.png"
+    if icon_path.exists():
+        return FileResponse(icon_path, media_type="image/png")
+    return Response(status_code=204)
 
 
 @app.get("/events")

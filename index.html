@@ -4,12 +4,13 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#0b0f17" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="PotatoAI" />
     <link rel="manifest" href="/manifest.json" />
-    <link rel="apple-touch-icon" href="/icon.svg" />
+    <link rel="icon" type="image/png" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
     <title>Potato Inspector — Conveyor Phase 1</title>
     <style>
         * {
@@ -20,7 +21,7 @@
         }
 
         body {
-            background: #0f172a;
+            background: #0b0f17;
             color: #fff;
             height: 100dvh;
             display: flex;
@@ -64,7 +65,7 @@
         }
 
         .panel {
-            background: rgba(15, 23, 42, 0.96);
+            background: rgba(11, 15, 23, 0.96);
             padding: 12px 14px calc(18px + env(safe-area-inset-bottom));
             border-top: 1px solid #334155;
             display: flex;
@@ -264,7 +265,8 @@
                     statusEl.textContent = "Reconnecting...";
                 } finally {
                     isBusy = false;
-                    if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 120);
+                    // 1000 ms delay prevents free-tier cloud CPU/RAM overload & 502 restarts
+                    if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 1000);
                 }
             }, "image/jpeg", 0.60);
         }
