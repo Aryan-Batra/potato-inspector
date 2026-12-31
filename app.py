@@ -138,12 +138,12 @@ async def predict(file: UploadFile = File(...)):
 
     yolo_model = get_model()
 
-    # ByteTrack persistent object tracking (tuned for touching/overlapping clusters)
+    # ByteTrack persistent object tracking (imgsz=416 for faster Render CPU inference)
     results = yolo_model.track(
         img,
         conf=min(CLASS_CONF_THRESHOLDS.values()),
         iou=0.55,
-        imgsz=640,
+        imgsz=416,
         agnostic_nms=False,
         persist=True,
         tracker="bytetrack.yaml",
@@ -192,8 +192,8 @@ async def predict(file: UploadFile = File(...)):
             if track_id is not None:
                 history = track_history.setdefault(track_id, [])
                 history.append((label, conf))
-                # Keep last 15 frames for majority voting
-                if len(history) > 15:
+                # Short 6-frame window so labels update quickly when the scene changes
+                if len(history) > 6:
                     history.pop(0)
 
                 # Majority-vote label across frames

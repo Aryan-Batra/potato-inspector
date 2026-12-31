@@ -11,7 +11,7 @@
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/png" href="/icon.png" />
     <link rel="apple-touch-icon" href="/icon.png" />
-    <title>Potato Inspector — Conveyor Phase 1</title>
+    <title>Potato Inspector — Live Conveyor</title>
     <style>
         * {
             box-sizing: border-box;
@@ -102,22 +102,17 @@
 
         .buttons {
             display: flex;
-            gap: 8px;
+            gap: 10px;
         }
 
         button {
             flex: 1;
-            padding: 12px 8px;
+            padding: 13px 10px;
             border: none;
             border-radius: 10px;
-            font-size: 14px;
+            font-size: 15px;
             font-weight: 700;
             cursor: pointer;
-        }
-
-        #snapBtn {
-            background: #3b82f6;
-            color: #fff;
         }
 
         #liveBtn {
@@ -132,7 +127,7 @@
         #resetBtn {
             background: #475569;
             color: #fff;
-            flex: 0.65;
+            flex: 0.55;
         }
 
         #installBtn {
@@ -172,7 +167,6 @@
             <a href="/events" target="_blank" style="color:#60a5fa; text-decoration:none;">PLC Log ↗</a>
         </div>
         <div class="buttons">
-            <button id="snapBtn">Scan</button>
             <button id="liveBtn">Live: OFF</button>
             <button id="resetBtn">Reset</button>
         </div>
@@ -180,12 +174,10 @@
     </div>
 
     <script>
-        // Register Service Worker for Android & iOS PWA installability
         if ("serviceWorker" in navigator) {
             navigator.serviceWorker.register("/sw.js").catch(() => { });
         }
 
-        // Android Chrome Install Prompt
         let deferredPrompt = null;
         const installBtn = document.getElementById("installBtn");
         window.addEventListener("beforeinstallprompt", (e) => {
@@ -205,14 +197,44 @@
         const overlay = document.getElementById('overlay');
         const ctx = overlay.getContext('2d');
         const statusEl = document.getElementById('status');
-        const snapBtn = document.getElementById('snapBtn');
         const liveBtn = document.getElementById('liveBtn');
         const resetBtn = document.getElementById('resetBtn');
         const overloadBanner = document.getElementById('overloadBanner');
 
         let isLive = false;
         let isBusy = false;
+        let currentController = null;
         let countLineY = 0.55;
+        let lastDrawTime = 0;
+
+        function clearOverlay(showLine = true) {
+            overlay.width = overlay.clientWidth;
+            overlay.height = overlay.clientHeight;
+            ctx.clearRect(0, 0, overlay.width, overlay.height);
+            if (showLine) {
+                const lineY = countLineY * overlay.height;
+                ctx.save();
+                ctx.strokeStyle = "#facc15";
+                ctx.lineWidth = 2;
+                ctx.setLineDash([8, 6]);
+                ctx.beginPath();
+                ctx.moveTo(0, lineY);
+                ctx.lineTo(overlay.width, lineY);
+                ctx.stroke();
+                ctx.fillStyle = "#facc15";
+                ctx.font = "bold 11px sans-serif";
+                ctx.fillText("COUNT / EJECT LINE", 8, lineY - 6);
+                ctx.restore();
+            }
+        }
+
+        // Automatically wipe stale boxes if a frame takes too long (> 1.5s)
+        setInterval(() => {
+            if (lastDrawTime && performance.now() - lastDrawTime > 1500) {
+                clearOverlay(true);
+                lastDrawTime = 0;
+            }
+        }, 300);
 
         async function startCamera() {
             try {
@@ -221,32 +243,48 @@
                     audio: false
                 });
                 video.srcObject = stream;
-                statusEl.textContent = "Ready — tap Scan or Live: ON";
+                clearOverlay(true);
+                statusEl.textContent = "Ready — tap Live: ON";
             } catch (err) {
                 statusEl.textContent = "Camera blocked: open via HTTPS URL";
             }
         }
 
-        async function sendFrame() {
-            if (isBusy || !video.videoWidth) return;
+        function sendFrame() {
+            if (!isLive || isBusy || !video.videoWidth) return;
             isBusy = true;
 
             const t0 = performance.now();
             const capture = document.createElement('canvas');
-            capture.width = 640;
-            capture.height = Math.round((video.videoHeight / video.videoWidth) * 640);
+            capture.width = 416; // Smaller payload = faster upload & Render CPU inference
+            capture.height = Math.round((video.videoHeight / video.videoWidth) * 416);
             capture.getContext('2d').drawImage(video, 0, 0, capture.width, capture.height);
 
             capture.toBlob(async (blob) => {
+                if (!isLive) {
+                    isBusy = false;
+                    return;
+                }
                 try {
+                    if (currentController) currentController.abort();
+                    currentController = new AbortController();
+
                     const form = new FormData();
                     form.append("file", blob, "frame.jpg");
 
-                    const res = await fetch("/predict", { method: "POST", body: form });
+                    const res = await fetch("/predict", {
+                        method: "POST",
+                        body: form,
+                        signal: currentController.signal
+                    });
                     const data = await res.json();
+
+                    // Ignore response if user stopped Live mode while request was in-flight
+                    if (!isLive) return;
 
                     countLineY = data.count_line_y ?? 0.55;
                     drawBoxes(data.detections, countLineY);
+                    lastDrawTime = performance.now();
 
                     document.getElementById('total').textContent = data.total;
                     document.getElementById('good').textContent = data.good;
@@ -262,33 +300,19 @@
                     const ms = Math.round(performance.now() - t0);
                     statusEl.textContent = `Latency: ${ms} ms`;
                 } catch (e) {
-                    statusEl.textContent = "Reconnecting...";
+                    if (e.name !== "AbortError") {
+                        clearOverlay(true);
+                        statusEl.textContent = "Reconnecting...";
+                    }
                 } finally {
                     isBusy = false;
-                    // 1000 ms delay prevents free-tier cloud CPU/RAM overload & 502 restarts
-                    if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 1000);
+                    if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 150);
                 }
-            }, "image/jpeg", 0.60);
+            }, "image/jpeg", 0.50);
         }
 
         function drawBoxes(detections, lineYNorm) {
-            overlay.width = overlay.clientWidth;
-            overlay.height = overlay.clientHeight;
-            ctx.clearRect(0, 0, overlay.width, overlay.height);
-
-            const lineY = lineYNorm * overlay.height;
-            ctx.save();
-            ctx.strokeStyle = "#facc15";
-            ctx.lineWidth = 2;
-            ctx.setLineDash([8, 6]);
-            ctx.beginPath();
-            ctx.moveTo(0, lineY);
-            ctx.lineTo(overlay.width, lineY);
-            ctx.stroke();
-            ctx.fillStyle = "#facc15";
-            ctx.font = "bold 11px sans-serif";
-            ctx.fillText("COUNT / EJECT LINE", 8, lineY - 6);
-            ctx.restore();
+            clearOverlay(true);
 
             detections.forEach(d => {
                 const [nx, ny, nw, nh] = d.box;
@@ -313,20 +337,34 @@
             });
         }
 
-        snapBtn.onclick = () => sendFrame();
         liveBtn.onclick = () => {
             isLive = !isLive;
             liveBtn.textContent = isLive ? "Live: ON" : "Live: OFF";
             liveBtn.classList.toggle("active", isLive);
-            if (isLive) sendFrame();
+            if (isLive) {
+                sendFrame();
+            } else {
+                if (currentController) currentController.abort();
+                clearOverlay(true);
+                lastDrawTime = 0;
+                overloadBanner.style.display = "none";
+                statusEl.textContent = "Paused — tap Live: ON";
+            }
         };
+
         resetBtn.onclick = async () => {
+            if (currentController) currentController.abort();
+            clearOverlay(true);
+            lastDrawTime = 0;
+            overloadBanner.style.display = "none";
             await fetch("/reset", { method: "POST" });
             document.getElementById('total').textContent = "0";
             document.getElementById('good').textContent = "0";
             document.getElementById('bad').textContent = "0";
             document.getElementById('rate').textContent = "0%";
-            statusEl.textContent = "Counters & PLC log reset";
+            document.getElementById('frameCount').textContent = "0";
+            document.getElementById('occupancy').textContent = "0%";
+            statusEl.textContent = "Counters & tracker reset";
         };
 
         startCamera();
