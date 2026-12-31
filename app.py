@@ -7,14 +7,24 @@ from typing import Dict, List
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image
-from ultralytics import YOLO
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "best.pt"
 HTML_PATH = BASE_DIR / "index.html"
 
 app = FastAPI(title="Industrial Potato Inspector - Phase 1")
-model = YOLO(str(MODEL_PATH))
+
+# Lazy-loaded model instance so Render's port scan succeeds immediately
+model = None
+
+
+def get_model():
+    global model
+    if model is None:
+        from ultralytics import YOLO
+        model = YOLO(str(MODEL_PATH))
+    return model
+
 
 # 1. Per-class confidence thresholds (Balanced for dense clusters & mobile testing)
 CLASS_CONF_THRESHOLDS = {
@@ -126,8 +136,10 @@ async def predict(file: UploadFile = File(...)):
     w, h = img.size
     frame_area = w * h
 
+    yolo_model = get_model()
+
     # ByteTrack persistent object tracking (tuned for touching/overlapping clusters)
-    results = model.track(
+    results = yolo_model.track(
         img,
         conf=min(CLASS_CONF_THRESHOLDS.values()),
         iou=0.55,
@@ -148,7 +160,7 @@ async def predict(file: UploadFile = File(...)):
 
         for box in r.boxes:
             cls_id = int(box.cls[0])
-            label = model.names[cls_id]
+            label = yolo_model.names[cls_id]
             conf = float(box.conf[0])
 
             # Filter 1: Per-class confidence threshold
