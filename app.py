@@ -26,21 +26,21 @@ def get_model():
     return model
 
 
-# 1. Per-class confidence thresholds (Balanced for dense clusters & mobile testing)
+# 1. Per-class confidence thresholds (Tuned for v2 best.pt — 89.2% mAP50)
 CLASS_CONF_THRESHOLDS = {
-    "Potato": 0.45,
-    "Damaged potato": 0.50,
-    "Defected potato": 0.50,
-    "Diseased-fungal potato": 0.55,
+    "Potato": 0.40,
+    "Damaged potato": 0.45,
+    "Defected potato": 0.45,
+    "Diseased-fungal potato": 0.50,
     "Sprouted potato": 0.45,
 }
-DEFAULT_CONF = 0.50
+DEFAULT_CONF = 0.45
 
 # 2. Geometric Sanity Filters (Relative to frame dimensions)
-MIN_BOX_AREA_RATIO = 0.002   # Ignore tiny noise specks (< 0.2% of frame)
-MAX_BOX_AREA_RATIO = 0.25    # Ignore giant non-potato objects (> 25% of frame)
-MIN_ASPECT_RATIO = 0.35
-MAX_ASPECT_RATIO = 2.8
+MIN_BOX_AREA_RATIO = 0.0005  # Allows small tubers on wide/dense conveyor shots
+MAX_BOX_AREA_RATIO = 0.40    # Ignore giant non-potato objects (> 40% of frame)
+MIN_ASPECT_RATIO = 0.25
+MAX_ASPECT_RATIO = 3.5
 
 # 3. Conveyor Virtual Line & Belt Configuration
 COUNT_LINE_Y = 0.55          # Normalized Y position (55% down the frame)
@@ -138,12 +138,13 @@ async def predict(file: UploadFile = File(...)):
 
     yolo_model = get_model()
 
-    # ByteTrack persistent object tracking (imgsz=416 for faster Render CPU inference)
+    # ByteTrack persistent tracking (imgsz=640 + max_det=100 for dense conveyor clusters)
     results = yolo_model.track(
         img,
         conf=min(CLASS_CONF_THRESHOLDS.values()),
-        iou=0.55,
-        imgsz=416,
+        iou=0.50,
+        imgsz=640,
+        max_det=100,
         agnostic_nms=False,
         persist=True,
         tracker="bytetrack.yaml",

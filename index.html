@@ -256,8 +256,8 @@
 
             const t0 = performance.now();
             const capture = document.createElement('canvas');
-            capture.width = 416; // Smaller payload = faster upload & Render CPU inference
-            capture.height = Math.round((video.videoHeight / video.videoWidth) * 416);
+            capture.width = 640; // Matches imgsz=640 in app.py for dense conveyor shots
+            capture.height = Math.round((video.videoHeight / video.videoWidth) * 640);
             capture.getContext('2d').drawImage(video, 0, 0, capture.width, capture.height);
 
             capture.toBlob(async (blob) => {
@@ -279,7 +279,6 @@
                     });
                     const data = await res.json();
 
-                    // Ignore response if user stopped Live mode while request was in-flight
                     if (!isLive) return;
 
                     countLineY = data.count_line_y ?? 0.55;
@@ -308,7 +307,7 @@
                     isBusy = false;
                     if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 150);
                 }
-            }, "image/jpeg", 0.50);
+            }, "image/jpeg", 0.60);
         }
 
         function drawBoxes(detections, lineYNorm) {
