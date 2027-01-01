@@ -1,11 +1,13 @@
 import gc
 import io
+import os
 import time
 from collections import deque
 from pathlib import Path
 from typing import Dict, List
 
 import torch
+import uvicorn
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image
@@ -261,3 +263,8 @@ async def predict(file: UploadFile = File(...)):
         "count_line_y": COUNT_LINE_Y,
         "detections": detections,
     }
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run(app, host="0.0.0.0", port=port, workers=1)
