@@ -1,6 +1,6 @@
 import io
 import time
-from collections import Counter, deque
+from collections import deque
 from pathlib import Path
 from typing import Dict, List
 
@@ -26,15 +26,15 @@ def get_model():
     return model
 
 
-# 1. Per-class confidence thresholds (Tuned for v2 best.pt — 89.2% mAP50)
+# 1. Stricter defect thresholds to stop natural potato eyes/spots from firing false defects
 CLASS_CONF_THRESHOLDS = {
     "Potato": 0.40,
-    "Damaged potato": 0.45,
-    "Defected potato": 0.45,
-    "Diseased-fungal potato": 0.50,
-    "Sprouted potato": 0.45,
+    "Damaged potato": 0.65,
+    "Defected potato": 0.65,
+    "Diseased-fungal potato": 0.78,  # Stricter so normal spots aren't flagged as fungal rot
+    "Sprouted potato": 0.55,
 }
-DEFAULT_CONF = 0.45
+DEFAULT_CONF = 0.60
 
 # 2. Geometric Sanity Filters (Relative to frame dimensions)
 MIN_BOX_AREA_RATIO = 0.0005  # Allows small tubers on wide/dense conveyor shots
@@ -47,8 +47,9 @@ COUNT_LINE_Y = 0.55          # Normalized Y position (55% down the frame)
 BELT_WIDTH_MM = 800.0        # Used to compute mock PLC lane_x_mm
 OVERLOAD_THRESHOLD_PCT = 70.0
 
-# 4. In-Memory Tracking & PLC Event State
+# 4. In-Memory Tracking, Locked Labels & PLC Event State
 track_history: Dict[int, List[tuple]] = {}   # track_id -> [(label, conf), ...]
+locked_labels: Dict[int, str] = {}           # track_id -> final locked label after crossing line
 counted_ids = set()
 total_counted = 0
 good_counted = 0
@@ -116,9 +117,10 @@ async def get_plc_events():
 
 @app.post("/reset")
 async def reset_counters():
-    """Resets tracking state, batch counters, and PLC event log."""
+    """Resets tracking state, locked labels, batch counters, and PLC event log."""
     global total_counted, good_counted, bad_counted
     track_history.clear()
+    locked_labels.clear()
     counted_ids.clear()
     plc_events.clear()
     total_counted = 0
@@ -191,26 +193,33 @@ async def predict(file: UploadFile = File(...)):
             final_label = label
 
             if track_id is not None:
-                history = track_history.setdefault(track_id, [])
-                history.append((label, conf))
-                # Short 6-frame window so labels update quickly when the scene changes
-                if len(history) > 6:
-                    history.pop(0)
+                # If this potato was already counted, keep its locked label so UI matches counters
+                if track_id in locked_labels:
+                    final_label = locked_labels[track_id]
+                else:
+                    history = track_history.setdefault(track_id, [])
+                    history.append((label, conf))
+                    # 12-frame smoothing window for stable, flicker-free labels
+                    if len(history) > 12:
+                        history.pop(0)
 
-                # Majority-vote label across frames
-                votes = Counter(item[0] for item in history)
-                final_label = votes.most_common(1)[0][0]
+                    # Confidence-weighted voting (more stable than raw frame count)
+                    scores: Dict[str, float] = {}
+                    for lbl, c in history:
+                        scores[lbl] = scores.get(lbl, 0.0) + c
+                    final_label = max(scores, key=scores.get)
 
-                # Virtual line crossing check (count once per track_id)
+                # Virtual line crossing check (count & lock once per track_id)
                 if cy_norm >= COUNT_LINE_Y and track_id not in counted_ids:
                     counted_ids.add(track_id)
+                    locked_labels[track_id] = final_label
                     total_counted += 1
                     is_good_final = (final_label == "Potato")
                     if is_good_final:
                         good_counted += 1
                     else:
                         bad_counted += 1
-                        max_conf = max(c for lbl, c in history if lbl == final_label)
+                        max_conf = max(c for lbl, c in track_history[track_id] if lbl == final_label)
                         plc_events.appendleft({
                             "track_id": track_id,
                             "lane_x_mm": round(cx_norm * BELT_WIDTH_MM, 1),
