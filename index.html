@@ -228,7 +228,6 @@
             }
         }
 
-        // Automatically wipe stale boxes if a frame takes too long (> 1.5s)
         setInterval(() => {
             if (lastDrawTime && performance.now() - lastDrawTime > 1500) {
                 clearOverlay(true);
@@ -256,8 +255,8 @@
 
             const t0 = performance.now();
             const capture = document.createElement('canvas');
-            capture.width = 640; // Matches imgsz=640 in app.py for dense conveyor shots
-            capture.height = Math.round((video.videoHeight / video.videoWidth) * 640);
+            capture.width = 416;
+            capture.height = Math.round((video.videoHeight / video.videoWidth) * 416);
             capture.getContext('2d').drawImage(video, 0, 0, capture.width, capture.height);
 
             capture.toBlob(async (blob) => {
@@ -305,9 +304,9 @@
                     }
                 } finally {
                     isBusy = false;
-                    if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 150);
+                    if (isLive) setTimeout(() => requestAnimationFrame(sendFrame), 50);
                 }
-            }, "image/jpeg", 0.60);
+            }, "image/jpeg", 0.50);
         }
 
         function drawBoxes(detections, lineYNorm) {
