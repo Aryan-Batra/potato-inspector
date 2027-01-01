@@ -1,9 +1,11 @@
+import gc
 import io
 import time
 from collections import deque
 from pathlib import Path
 from typing import Dict, List
 
+import torch
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image
@@ -126,6 +128,7 @@ async def reset_counters():
     total_counted = 0
     good_counted = 0
     bad_counted = 0
+    gc.collect()
     return {"status": "reset_ok"}
 
 
@@ -140,18 +143,19 @@ async def predict(file: UploadFile = File(...)):
 
     yolo_model = get_model()
 
-    # ByteTrack persistent tracking (imgsz=640 + max_det=100 for dense conveyor clusters)
-    results = yolo_model.track(
-        img,
-        conf=min(CLASS_CONF_THRESHOLDS.values()),
-        iou=0.50,
-        imgsz=640,
-        max_det=100,
-        agnostic_nms=False,
-        persist=True,
-        tracker="bytetrack.yaml",
-        verbose=False,
-    )
+    # Run inside torch.no_grad() with imgsz=416 and max_det=50 to stay within Render's 512 MB RAM
+    with torch.no_grad():
+        results = yolo_model.track(
+            img,
+            conf=min(CLASS_CONF_THRESHOLDS.values()),
+            iou=0.50,
+            imgsz=416,
+            max_det=50,
+            agnostic_nms=False,
+            persist=True,
+            tracker="bytetrack.yaml",
+            verbose=False,
+        )
 
     detections = []
     occupied_area = 0.0
@@ -241,6 +245,10 @@ async def predict(file: UploadFile = File(...)):
     occupancy_pct = round(min(100.0, (occupied_area / frame_area) * 100.0), 1)
     overload = occupancy_pct > OVERLOAD_THRESHOLD_PCT
     defect_rate = round((bad_counted / total_counted) * 100.0, 1) if total_counted > 0 else 0.0
+
+    # Free temporary image & tensor buffers immediately after each frame
+    del results, img
+    gc.collect()
 
     return {
         "frame_count": len(detections),
